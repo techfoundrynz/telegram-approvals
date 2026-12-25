@@ -22,6 +22,41 @@ class Delivery(unittest.TestCase):
         self.w.tap()
         self.assertEqual(self.w.telegram.edits[0]["method"], "editMessageCaption")
 
+    def fail_edits(self, *failures):
+        """Fail that many edits, then let the rest through. Returns the list of attempts."""
+        self.poster()
+        self.w.bot.poll()
+        attempts, left = [], list(failures)
+        self.w.telegram.fail["editMessageCaption"] = lambda body: (attempts.append(body), left.pop(0) if left else None)[1]
+        return attempts
+
+    def test_brief_failure_retries_the_edit_instead_of_sending_a_new_message(self):
+        for failure in (TimeoutError(), 502, 429):
+            with self.subTest(failure=failure):
+                self.setUp()
+                attempts = self.fail_edits(failure)
+                with self.assertLogs("approvalbot", "WARNING") as logs:
+                    self.w.tap()
+                self.assertEqual((len(attempts), len(self.w.telegram.edits), len(self.w.telegram.sent)), (2, 1, 1))
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn("edit_failed", logs.output[0])
+                self.assertEqual(len(self.w.decisions()), 1)
+
+    def test_edit_that_arrived_without_an_answer_sends_no_new_message(self):
+        attempts = self.fail_edits(TimeoutError(), 400)
+        self.w.tap()
+        self.assertEqual((len(attempts), len(self.w.telegram.sent)), (2, 1))
+
+    def test_edit_that_keeps_failing_sends_one_new_message(self):
+        for failures, tries in (([TimeoutError()] * 3, 3), ([400], 1), ([{"ok": False}], 1), ([429, 400], 2)):
+            with self.subTest(failures=failures):
+                self.setUp()
+                attempts = self.fail_edits(*failures)
+                self.w.tap()
+                self.assertEqual((len(attempts), len(self.w.telegram.sent)), (tries, 2))
+                self.assertIn("Outcome: Approved", self.w.telegram.sent[-1]["text"])
+                self.assertEqual(len(self.w.decisions()), 1)
+
     def test_refused_photo_falls_back_to_text_with_buttons(self):
         self.poster()
         self.w.telegram.fail["sendPhoto"] = 400

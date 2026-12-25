@@ -9,6 +9,7 @@ from .services import safe_artwork
 LOG = logging.getLogger("approvalbot")
 FAILURES = (RemoteError, ProtocolError)
 TEXT_LIMIT = 900  # Telegram photo captions allow 1024 characters.
+EDIT_TIMEOUT = 10  # Seconds per attempt. Other taps wait meanwhile.
 OUTCOME = "\n\nOutcome: "
 SETTLED = {"approved": "Already approved", "declined": "Already declined", "stale": "No longer pending",
            "claimed": "Already being handled", "uncertain": "Outcome uncertain; check the service"}
@@ -37,8 +38,8 @@ class Telegram:
         heading, newline, rest = value.partition("\n")
         return f"<b>{html.escape(heading)}</b>{newline}{html.escape(rest)}{html.escape(suffix)}"
 
-    def call(self, method, payload):
-        result = self.http.request("POST", "/" + method, payload)
+    def call(self, method, payload, timeout=None):
+        result = self.http.request("POST", "/" + method, payload, timeout=timeout)
         if not isinstance(result, dict) or result.get("ok") is not True:
             raise ProtocolError("Telegram API failure")
         return result.get("result")
@@ -77,14 +78,32 @@ class Telegram:
         key = "caption" if message.get("photo") else "text"
         original = message.get(key)
         original = original.split(OUTCOME)[0] if isinstance(original, str) else "Request"
-        try:
-            self.call("editMessageCaption" if key == "caption" else "editMessageText", {
+        if self.edit("editMessageCaption" if key == "caption" else "editMessageText", {
                 "chat_id": self.chat_id, "message_id": message.get("message_id"), "parse_mode": "HTML",
-                key: self.render(original, OUTCOME + answer), "reply_markup": self.buttons(token)})
-        except FAILURES:
-            # The tap was already answered, so the result must still reach the chat somehow.
-            self.call("sendMessage", {"chat_id": self.chat_id, "parse_mode": "HTML",
-                                      "text": self.render(original.split("\n")[0], OUTCOME + answer)})
+                key: self.render(original, OUTCOME + answer), "reply_markup": self.buttons(token)}):
+            return
+        # The tap was already answered, so the result must still reach the chat somehow.
+        self.call("sendMessage", {"chat_id": self.chat_id, "parse_mode": "HTML",
+                                  "text": self.render(original.split("\n")[0], OUTCOME + answer)})
+
+    def edit(self, method, payload):
+        """Repeating the same edit is harmless, so retry it. Returns False if it did not get through."""
+        unanswered = False
+        for attempt in range(3):
+            if attempt:
+                self.sleep(attempt)
+            try:
+                self.call(method, payload, timeout=EDIT_TIMEOUT)
+                return True
+            except FAILURES as error:
+                status = getattr(error, "status", None)
+                if status == 400 and unanswered:
+                    return True  # Most likely "not modified": the unanswered attempt had arrived.
+                log_failure("edit_failed", "telegram", "outcome", error)
+                if status is None or (status not in (0, 408, 429) and status < 500):
+                    return False
+                unanswered = unanswered or status != 429
+        return False
 
     def ack(self, callback_id, text):
         retry_read(lambda: self.call("answerCallbackQuery", {
