@@ -1,0 +1,4 @@
+*
+!approvalbot/
+!approvalbot/*.py
+!Dockerfile
