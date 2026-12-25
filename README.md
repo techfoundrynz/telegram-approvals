@@ -2,7 +2,7 @@
 
 A small bot that sends each pending Seerr or Spokarr request to one private Telegram chat, with **Approve** and **Decline** buttons. It also announces reported Seerr issues. It never decides anything by itself.
 
-**Status: prototype.** Sign-in, reading requests, permissions and message delivery have been checked against real Seerr 3.5.2, Spokarr 0.16.1 and Telegram servers. Approving and declining a real request, real Seerr issues and the container have not been tested yet.
+**Status: prototype.** Sign-in, message delivery, and approving and declining real requests have been checked with Seerr 3.5.2, Spokarr 0.16.1 and Telegram, using the published container on Unraid 7.3.2. Announcing a real Seerr issue has not been tested.
 
 It needs Python 3.11 or later and has no other dependencies.
 
@@ -68,11 +68,11 @@ If Telegram accepts a message but the confirmation is lost, that message can app
 
 ## Compatibility
 
-The bot relies on internal APIs that can change with any update. The shapes below come from the tagged public source, and the read-only ones were also checked on live servers.
+The bot relies on internal APIs that can change with any update. The shapes below come from the tagged public source, and all except the content of Seerr issues were also checked on live servers.
 
 - **Seerr v3.5.2:** `/api/v1/auth/local`, `/api/v1/request`, `/api/v1/issue`, `/api/v1/movie/{id}`, `/api/v1/tv/{id}` and `/api/v1/request/{id}/approve|decline`. Expired sessions answer 403. Seerr's optional CSRF protection is **not supported** and would block sign-in and decisions.
 - **Spokarr v0.16.1:** `/api/auth/login`, `/api/requests` and `/api/requests/{id}/approve|decline`. These are undocumented. Approving also searches for a release, so it can take over a minute. The bot waits up to 3 minutes, and other taps wait during that time.
-- **Not checked on a real server:** the replies to approve and decline, and the content of Seerr issues.
+- **Not checked on a real server:** the content of Seerr issues, and replies to a decision that fails.
 
 ## Privacy
 
