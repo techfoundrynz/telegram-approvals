@@ -81,6 +81,11 @@ The bot relies on internal APIs that can change with any update. The shapes belo
 - Links and known secrets are removed from message text.
 - Artwork is limited to `image.tmdb.org` and `m.media-amazon.com`. Telegram downloads it; the bot never does.
 
-## Later deployment
+## Install
 
-`Dockerfile` and `compose.example.yaml` are untested examples for Unraid. The container runs as user 10001 with a read-only file system, so the `data` folder must be writable by that user. The example keeps `BOT_ENABLE_NETWORK` at `0` and does not restart automatically; change both only when you are ready to go live.
+The image is `ghcr.io/techfoundrynz/telegram-approvals:latest`. It is built only after the tests pass. Credentials belong in the container's settings, never in this repository.
+
+- **Unraid:** copy `unraid/telegram-approvals.xml` to `/boot/config/plugins/dockerMan/templates-user/` on the flash drive, then choose it under **Docker > Add Container** and fill in the settings.
+- **Compose:** copy `compose.example.yaml` and put the values in a private `.env` file next to it.
+
+The container has a read-only file system, no extra privileges and no open ports. Only its data folder is writable.

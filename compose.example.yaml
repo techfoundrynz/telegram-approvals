@@ -1,25 +1,27 @@
-# FUTURE UNRAID EXAMPLE. Not executed. No credentials are included.
+# Set the values in a private .env file next to this one, never in this file.
 services:
-  approvalbot:
-    build: .
-    restart: "no"
+  telegram-approvals:
+    image: ghcr.io/techfoundrynz/telegram-approvals:latest
+    restart: unless-stopped
+    user: "10001:10001"
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     environment:
-      BOT_ENABLE_NETWORK: "0" # Explicit opt-in required for any future live use.
+      BOT_ENABLE_NETWORK: "1"
       SEERR_AUTH_MODE: local
-      SEERR_URL: ${SEERR_URL:?Set externally}
-      SEERR_EMAIL: ${SEERR_EMAIL:?Set externally}
-      SEERR_PASSWORD: ${SEERR_PASSWORD:?Set externally}
-      SPOKARR_URL: ${SPOKARR_URL:?Set externally}
-      SPOKARR_USERNAME: ${SPOKARR_USERNAME:?Set externally}
-      SPOKARR_PASSWORD: ${SPOKARR_PASSWORD:?Set externally}
-      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?Set externally}
-      TELEGRAM_USER_ID: ${TELEGRAM_USER_ID:?Set externally}
-      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:?Set externally}
-      BOT_STATE_PATH: data/state.sqlite3
+      SEERR_URL: ${SEERR_URL:?}
+      SEERR_EMAIL: ${SEERR_EMAIL:?}
+      SEERR_PASSWORD: ${SEERR_PASSWORD:?}
+      SPOKARR_URL: ${SPOKARR_URL:?}
+      SPOKARR_USERNAME: ${SPOKARR_USERNAME:?}
+      SPOKARR_PASSWORD: ${SPOKARR_PASSWORD:?}
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?}
+      TELEGRAM_USER_ID: ${TELEGRAM_USER_ID:?}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:?}
       BOT_POLL_SECONDS: "30"
     volumes:
-      - ./data:/app/data # Future Unraid: persistent appdata folder writable by UID 10001.
-    # No published ports; outbound HTTP(S) only. Never mount a Docker socket.
+      - data:/app/data
+
+volumes:
+  data:

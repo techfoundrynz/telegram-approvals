@@ -1,0 +1,49 @@
+name: Test and publish image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s tests -t .
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          docker build --pull -t "$IMAGE:latest" -t "$IMAGE:sha-${GITHUB_SHA::12}" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+      - name: Check that it starts, refuses to run unconfigured, and holds only the bot
+        run: |
+          code=0
+          docker run --rm --read-only --cap-drop ALL --user 99:100 "$IMAGE:latest" 2> output || code=$?
+          cat output
+          test "$code" = 2
+          grep -q "network disabled" output
+          docker run --rm --entrypoint find "$IMAGE:latest" /app -type f | sort | tee files
+          ! grep -vE '^/app/approvalbot/[a-z_]+\.py$' files
+      - name: Publish
+        if: github.event_name != 'pull_request'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push --all-tags "$IMAGE"

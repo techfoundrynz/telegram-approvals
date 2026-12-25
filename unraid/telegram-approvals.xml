@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>telegram-approvals</Name>
+  <Repository>ghcr.io/techfoundrynz/telegram-approvals:latest</Repository>
+  <Registry>https://github.com/techfoundrynz/telegram-approvals/pkgs/container/telegram-approvals</Registry>
+  <Network>bridge</Network>
+  <Shell>sh</Shell>
+  <Privileged>false</Privileged>
+  <Project>https://github.com/techfoundrynz/telegram-approvals</Project>
+  <Overview>Sends pending Seerr and Spokarr requests to one private Telegram chat with Approve and Decline buttons.</Overview>
+  <Category>MediaApp:Other Tools:</Category>
+  <ExtraParams>--user 99:100 --read-only --cap-drop ALL --security-opt no-new-privileges --restart unless-stopped</ExtraParams>
+  <Config Name="Data" Target="/app/data" Default="/mnt/user/appdata/telegram-approvals" Mode="rw" Description="Remembers sent messages and decisions" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/telegram-approvals</Config>
+  <Config Name="Enable" Target="BOT_ENABLE_NETWORK" Default="1" Mode="" Description="1 to run, 0 to refuse to start" Type="Variable" Display="always" Required="true" Mask="false">1</Config>
+  <Config Name="Telegram bot token" Target="TELEGRAM_BOT_TOKEN" Default="" Mode="" Description="From BotFather" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Telegram user ID" Target="TELEGRAM_USER_ID" Default="" Mode="" Description="Numeric ID of the only person who may decide" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Telegram chat ID" Target="TELEGRAM_CHAT_ID" Default="" Mode="" Description="Numeric ID of that person's private chat with the bot" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Seerr URL" Target="SEERR_URL" Default="" Mode="" Description="For example http://192.0.2.10:5055" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Seerr sign-in" Target="SEERR_AUTH_MODE" Default="local" Mode="" Description="local uses the email and password below" Type="Variable" Display="advanced" Required="true" Mask="false">local</Config>
+  <Config Name="Seerr email" Target="SEERR_EMAIL" Default="" Mode="" Description="Dedicated local Seerr user" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Seerr password" Target="SEERR_PASSWORD" Default="" Mode="" Description="" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Spokarr URL" Target="SPOKARR_URL" Default="" Mode="" Description="For example http://192.0.2.10:5057" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Spokarr username" Target="SPOKARR_USERNAME" Default="" Mode="" Description="Dedicated Audiobookshelf user" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Spokarr password" Target="SPOKARR_PASSWORD" Default="" Mode="" Description="" Type="Variable" Display="always" Required="true" Mask="true"></Config>
+  <Config Name="Check every (seconds)" Target="BOT_POLL_SECONDS" Default="30" Mode="" Description="1 to 3600" Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+</Container>

@@ -1,4 +1,3 @@
-# Example for a future deployment only; not built or run for this prototype.
 FROM python:3.13-slim
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 BOT_ENABLE_NETWORK=0
 WORKDIR /app
