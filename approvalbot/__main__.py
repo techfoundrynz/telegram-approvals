@@ -52,6 +52,8 @@ def configure(env):
     # Validation is pure: no I/O or network access until all settings pass.
     if env.get("BOT_ENABLE_NETWORK") != "1":
         raise ConfigError("network disabled; explicitly set BOT_ENABLE_NETWORK=1 for later use")
+    if env.get("BOT_ENABLE_ISSUE_WRITES", "0") not in ("0", "1"):
+        raise ConfigError("invalid issue write setting")
     user_id = positive(env, "TELEGRAM_USER_ID")
     chat_id = positive(env, "TELEGRAM_CHAT_ID")
     token = required(env, "TELEGRAM_BOT_TOKEN")
@@ -80,7 +82,8 @@ def configure(env):
     return dict(user_id=user_id, chat_id=chat_id, token=token, seerr_url=seerr_url,
                 spokarr_url=spokarr_url, seerr_auth=seerr_auth, headers=headers,
                 spokarr_auth=spokarr_auth, path=path,
-                interval=positive(env, "BOT_POLL_SECONDS", 30, 3600))
+                interval=positive(env, "BOT_POLL_SECONDS", 30, 3600),
+                issue_writes=env.get("BOT_ENABLE_ISSUE_WRITES", "0") == "1")
 
 
 class InstanceLock:
@@ -118,13 +121,17 @@ def main():
         lock = InstanceLock(cfg["path"])
         state = State(cfg["path"])
         state.recover()
+        if state.delivery_report():
+            logging.warning("delivery_review_required")
+        if state.issue_ops.report():
+            logging.warning("issue_write_review_required")
         services = {
             "seerr": Seerr(HTTP(cfg["seerr_url"], cfg["headers"]), *cfg["seerr_auth"]),
             "spokarr": Spokarr(HTTP(cfg["spokarr_url"]), *cfg["spokarr_auth"])}
         sensitive = [cfg["token"], *cfg["headers"].values(),
                      *(cfg["seerr_auth"][1] or {}).values(), cfg["spokarr_auth"][1]["password"]]
         telegram = Telegram(HTTP("https://api.telegram.org/bot" + cfg["token"], timeout=30), cfg["chat_id"], secrets=sensitive)
-        bot = Bot(state, services, telegram, cfg["user_id"], cfg["chat_id"])
+        bot = Bot(state, services, telegram, cfg["user_id"], cfg["chat_id"], cfg["issue_writes"])
         next_poll = float("-inf")
         while True:
             next_poll = bot.step(next_poll, cfg["interval"])

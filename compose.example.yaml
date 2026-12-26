@@ -9,6 +9,7 @@ services:
     security_opt: [no-new-privileges:true]
     environment:
       BOT_ENABLE_NETWORK: "1"
+      BOT_ENABLE_ISSUE_WRITES: "0" # Opt in later only after reviewing MANAGE_ISSUES permission.
       SEERR_AUTH_MODE: local
       SEERR_URL: ${SEERR_URL:?}
       SEERR_EMAIL: ${SEERR_EMAIL:?}

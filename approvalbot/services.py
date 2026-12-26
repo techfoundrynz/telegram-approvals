@@ -1,6 +1,8 @@
 """Adapters for Seerr v3.5.2 and Spokarr v0.16.1. Every response field is untrusted."""
 import re
 import time
+import hashlib
+import json
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
@@ -21,6 +23,14 @@ class Pending:
     id: str
     title: str  # First line is the heading; the rest is review context.
     artwork: str | None = None
+
+
+@dataclass(frozen=True)
+class IssueSnapshot:
+    id: str
+    status: int
+    revision: str
+    comment_ids: frozenset
 
 
 def safe_artwork(value):
@@ -255,14 +265,62 @@ class Seerr(SessionService):
             first = comments[0] if isinstance(comments, list) and comments else {}
             value = row.get("issueType")
             kinds = {1: "Video", 2: "Audio", 3: "Subtitles", 4: "Other"}
-            facts = [(kinds.get(value, "Unknown") if type(value) is int else "Unknown") + " issue"]
+            facts = ["Type: " + (kinds.get(value, "Unknown") if type(value) is int else "Unknown")]
             for key, text in (("problemSeason", "Season"), ("problemEpisode", "Episode")):
                 if type(row.get(key)) is int and 0 < row[key] < 10000:  # 0 means "all".
-                    facts.append(f"{text} {row[key]}")
+                    facts.append(f"{text}: {row[key]}")
             message = label(first.get("message") if isinstance(first, dict) else None,
                             "No description available", 450)
-            result.append(Pending(ident, f"{title or f'Issue #{ident}'}\n{' · '.join(facts)}\n\n{message}"))
+            result.append(Pending(ident, f"{title or f'Issue #{ident}'}\nIssue ID: {ident}\n{' · '.join(facts)}\n\nDescription: {message}"))
         return result
+
+    @staticmethod
+    def validate_issue(data, ident):
+        if (not isinstance(data, dict) or numeric_id(data.get("id")) != ident
+                or type(data.get("status")) is not int or data["status"] not in (1, 2)
+                or not isinstance(data.get("comments"), list)):
+            raise ProtocolError("unrecognized issue response")
+        ids = []
+        for comment in data["comments"]:
+            if not isinstance(comment, dict) or not isinstance(comment.get("message"), str):
+                raise ProtocolError("invalid issue comment")
+            ids.append(numeric_id(comment.get("id")))
+        if len(set(ids)) != len(ids):
+            raise ProtocolError("duplicate issue comment")
+        return frozenset(ids)
+
+    def issue_snapshot(self, ident):
+        ident = numeric_id(ident)
+        data = self.read(f"/api/v1/issue/{ident}")
+        ids = self.validate_issue(data, ident)
+        try:
+            canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        except (ValueError, TypeError):
+            raise ProtocolError("invalid issue state") from None
+        return IssueSnapshot(ident, data["status"], hashlib.sha256(canonical).hexdigest(), ids)
+
+    def write_issue(self, snapshot, action, message=None):
+        """Verified v3.5.2 routes. One POST; never retry or reauthenticate a write."""
+        if action not in ("comment", "resolved", "open"):
+            raise ProtocolError("invalid issue action")
+        if action == "comment" and (not isinstance(message, str) or not message.strip() or len(message) > 400):
+            raise ProtocolError("invalid comment text")
+        try:
+            data = self.http.request("POST", f"/api/v1/issue/{numeric_id(snapshot.id)}/{action}",
+                                     {"message": message} if action == "comment" else None)
+        except RemoteError as error:
+            if error.status in (401, 403):
+                self.authenticated = False
+            raise
+        ids = self.validate_issue(data, snapshot.id)
+        if action != "comment":
+            if data["status"] != (2 if action == "resolved" else 1):
+                raise ProtocolError("issue status not confirmed")
+            return action
+        added = [c for c in data["comments"] if numeric_id(c["id"]) not in snapshot.comment_ids]
+        if len(added) != 1 or added[0]["message"] != message or not snapshot.comment_ids.issubset(ids):
+            raise ProtocolError("comment not confirmed")
+        return numeric_id(added[0]["id"])
 
     def decision_path(self, ident, action):
         return f"/api/v1/request/{numeric_id(ident)}/{action}"

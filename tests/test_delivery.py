@@ -47,14 +47,16 @@ class Delivery(unittest.TestCase):
         self.w.tap()
         self.assertEqual((len(attempts), len(self.w.telegram.sent)), (2, 1))
 
-    def test_edit_that_keeps_failing_sends_one_new_message(self):
+    def test_edit_that_keeps_failing_does_not_start_an_untracked_send(self):
         for failures, tries in (([TimeoutError()] * 3, 3), ([400], 1), ([{"ok": False}], 1), ([429, 400], 2)):
             with self.subTest(failures=failures):
                 self.setUp()
                 attempts = self.fail_edits(*failures)
                 self.w.tap()
-                self.assertEqual((len(attempts), len(self.w.telegram.sent)), (tries, 2))
-                self.assertIn("Outcome: Approved", self.w.telegram.sent[-1]["text"])
+                self.assertEqual((len(attempts), len(self.w.telegram.sent)), (tries, 1))
+                self.w.telegram.fail.clear()
+                self.w.tap()
+                self.assertIn("Outcome: Already approved", self.w.telegram.edits[-1]["caption"])
                 self.assertEqual(len(self.w.decisions()), 1)
 
     def test_refused_photo_falls_back_to_text_with_buttons(self):
@@ -64,9 +66,9 @@ class Delivery(unittest.TestCase):
         self.assertEqual(self.w.telegram.sent[0]["method"], "sendMessage")
         self.assertTrue(self.w.token())
 
-    def test_outage_retries_at_next_poll(self):
+    def test_explicit_rate_limit_retries_at_next_poll(self):
         self.w.seerr.add(1)
-        for failure in (500, 429, TimeoutError(), {"ok": False}):
+        for failure in (429, {"ok": False, "error_code": 429}):
             self.w.telegram.fail["sendMessage"] = failure
             self.w.bot.poll()
             self.assertEqual(self.w.telegram.sent, [])
@@ -128,7 +130,7 @@ class Delivery(unittest.TestCase):
             "title": "<a href='x'>T</a>\u202e", "overview": f"{TOKEN} http://10.0.0.5:5055/x www.example.invalid " + "<&>" * 900}
         self.w.bot.poll()
         text = self.w.telegram.sent[0]["text"]
-        self.assertTrue(text.startswith("<b>Seerr request: &lt;a href="))
+        self.assertTrue(text.startswith("<b>📥 SEERR — REQUEST</b>\nTitle: &lt;a href="))
         plain = html.unescape(re.sub(r"</?b>", "", text))
         self.assertLessEqual(len(plain), 900)
         for leaked in (TOKEN, "10.0.0.5", "www.example", "\u202e"):
