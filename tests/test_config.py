@@ -19,6 +19,10 @@ ENV = {"BOT_ENABLE_NETWORK": "1", "TELEGRAM_USER_ID": "1001", "TELEGRAM_CHAT_ID"
 class Config(unittest.TestCase):
     def test_valid_modes(self):
         self.assertEqual(configure(ENV)["interval"], 30)
+        self.assertFalse(configure(ENV)["issue_writes"])
+        self.assertTrue(configure({**ENV, "BOT_ENABLE_ISSUE_WRITES": "1"})["issue_writes"])
+        with self.assertRaises(ConfigError):
+            configure({**ENV, "BOT_ENABLE_ISSUE_WRITES": "true"})
         env = {k: v for k, v in ENV.items() if not k.startswith("SEERR_")}
         env.update(SEERR_URL=ENV["SEERR_URL"], SEERR_AUTH_MODE="api_key", SEERR_API_KEY="k")
         self.assertEqual(configure(env)["headers"], {"X-Api-Key": "k"})

@@ -1,6 +1,6 @@
 # Telegram approvals for Seerr and Spokarr
 
-A small bot that sends each pending Seerr or Spokarr request to one private Telegram chat, with **Approve** and **Decline** buttons. It also announces reported Seerr issues. It never decides anything by itself.
+A small bot that sends each pending Seerr or Spokarr request to one private Telegram chat, with **Approve** and **Decline** buttons. It also announces Seerr issues, with optional explicitly confirmed replies, resolve and reopen actions. It never decides or posts anything by itself.
 
 **Status: prototype.** Prior deployment testing reportedly confirmed sign-in, message delivery, approval and decline. This revision is reviewed with offline mocks only. Announcing a real Seerr issue has not been tested; that live test has been waived. See [the offline review and release plan](REVIEW.md) for coverage and limitations.
 
@@ -10,7 +10,7 @@ It needs Python 3.11 or later and has no other dependencies.
 
 - **Requests:** a bold `📥 SOURCE — REQUEST` banner, followed by the labeled title and year, type, 4K, length, genres, rating, seasons or author/narrator/series, requester, synopsis, and a poster or cover when one is safely available. Missing details are left out or replaced with a plain fallback. Approve/Decline buttons appear only on requests.
 - **After a tap:** the buttons disappear and the message ends with the outcome, for example `Outcome: Approved (download started)`. Failed edits are retried. If Telegram still cannot update the message, the decision remains stored; tap again later to refresh the outcome without repeating the decision. No extra outcome message is sent.
-- **Issues:** the same banner-and-title layout, with a bold `🚨 SEERR — ISSUE REPORTED` alert banner, a labeled type, season/episode when present, and the first comment labeled as the description. Missing media details fall back to a media identifier or issue number; missing type/description use plain fallbacks. Messages end with `Informational only.` and have no buttons. Untrusted text remains escaped, scrubbed and bounded. Existing sent notices are not edited or reannounced just for the new styling; deduplication and held-delivery recovery are unchanged.
+- **Issues:** the same banner-and-title layout, with a bold `🚨 SEERR — ISSUE REPORTED` banner, explicit issue ID, labeled type, season/episode and first-comment description. Missing details have plain fallbacks. By default these end with `Informational only.` and have no controls. Opting into issue writes adds Reply, Resolve, Reopen and Refresh; every write requires another explicit confirmation. Untrusted text remains escaped, scrubbed and bounded. Existing sent notices are not automatically edited or reannounced; deduplication and held-delivery recovery are unchanged.
 
 On the first run, every request that is already pending and every issue that is already open is announced once. Issues that are already resolved are not announced. An issue that is reopened is not announced again.
 
@@ -29,6 +29,7 @@ All settings come from environment variables. The bot refuses to start if one is
 | Variable | Meaning |
 |---|---|
 | `BOT_ENABLE_NETWORK` | Must be `1`, otherwise the bot exits without contacting anything |
+| `BOT_ENABLE_ISSUE_WRITES` | `0` by default; `1` enables explicitly confirmed Seerr issue actions after permission review |
 | `TELEGRAM_BOT_TOKEN` | Token from BotFather |
 | `TELEGRAM_USER_ID` | Numeric ID of the only person who may decide |
 | `TELEGRAM_CHAT_ID` | Numeric ID of the private chat with that person |
@@ -42,7 +43,7 @@ All settings come from environment variables. The bot refuses to start if one is
 
 ### Accounts to prepare
 
-- **Seerr:** turn on local sign-in and create a user with *Manage Requests* and *View Issues*. Without *Manage Requests*, Seerr may list only that user's own requests.
+- **Seerr:** turn on local sign-in and use a dedicated user with *Manage Requests* and *View Issues*. Without *Manage Requests*, Seerr may list only that user's own requests. Optional comments/status updates on other users' issues additionally require **Manage Issues**. View Issues alone does not authorize writes. Admin and Manage Users are not required. The bot never grants or changes permissions; leave issue writes disabled until the operator has explicitly authorized and verified the necessary permission.
 - **Spokarr:** use an account with `manageRequests`. Without it, Spokarr lists only that user's own requests.
 - **Telegram:** send the bot a message first, because bots cannot start a chat. The bot must not have a webhook, and only one copy may run per token.
 
@@ -64,11 +65,54 @@ All settings come from environment variables. The bot refuses to start if one is
 
 An uncertain request stays locked until the service no longer lists it as pending.
 
+### Optional Seerr issue replies and status updates
+
+Enable `BOT_ENABLE_ISSUE_WRITES=1` only in a later authorized deployment with the dedicated account's required issue permission verified. The checked-in examples keep this feature off. Existing Approve/Decline behavior is independent.
+
+1. Check the issue ID and title shown in the alert. Tap **Reply**. The existing message becomes a draft prompt; no new prompt is sent and no comment is posted.
+2. Reply to **that exact Telegram message**, using `/comment <issue-id> <draft-code> <your text>`. The prompt supplies the code. Codes are bound to the issue, owner, private chat and message, so a reply to a different issue is rejected. Comments are limited to 400 characters for a complete, bounded preview. Empty input, control characters and configured secrets are rejected.
+3. Review the preview and tap **Send comment**, or **Cancel**. Preview links are hidden; the original typed text, including any links, is sent to Seerr only after confirmation. The bot never downloads links in comments. A successful result shows the issue and new comment ID.
+4. **Resolve** and **Reopen** show a separate confirmation with the issue ID and current status. Confirming sends one status POST without a body. A status already matching the target sends nothing. **Refresh** reads the issue without changing it. Selecting a new action cancels an earlier unfinished draft for that issue.
+
+Drafts and confirmations expire after 30 minutes; the underlying issue notice does not expire. Drafts, previews and write outcomes persist across restart. Before staging or sending, the bot re-reads the issue; a changed snapshot invalidates the workflow. Confirmations cannot be moved to another issue/message, and replayed text or confirmation buttons cannot execute a second write. Both numeric user/chat checks apply to every callback and incoming command. Unrelated messages and edited messages do not post comments.
+
+The version-specific behavior was verified offline against the v3.5.2 [issue route source supplied by the operator](https://github.com/seerr-team/seerr/blob/v3.5.2/server/routes/issue.ts) and [status constants supplied by the operator](https://github.com/seerr-team/seerr/blob/v3.5.2/server/constants/issue.ts); no external source or server was fetched in this review:
+
+- `GET /api/v1/issue/{id}` returns the issue and comments. `OPEN=1`, `RESOLVED=2`; unknown statuses fail closed.
+- `POST /api/v1/issue/{id}/comment` takes `{"message":"..."}` and returns the saved issue. Confirmation requires exactly one newly assigned matching comment ID in the response. The server appends comments and has no client idempotency key.
+- `POST /api/v1/issue/{id}/resolved` and `/open` take no body and return the saved issue. The server permits repeated writes; the bot prevents its own replays.
+- Writes require `MANAGE_ISSUES` or `CREATE_ISSUES`; ownership checks restrict users without `MANAGE_ISSUES` to their own issues. Managing others' issues specifically needs `MANAGE_ISSUES`. Status permission refusals may be 401; comment refusals may be 403. Missing issues/errors may be wrapped as 500 rather than 404. A refused write is not automatically retried or reauthenticated; another attempt needs a new explicit workflow after review.
+
+The server has no conditional revision check or per-issue write lock in these handlers. A fresh read plus a local claim catches changes observed before dispatch, but cannot eliminate an external change between that read and the POST. This is a documented concurrency limitation, not a transactional guarantee.
+
+Timeouts, crashes after claiming, server errors, unexpected response shapes and other ambiguous acknowledgements hold the entire issue for manual review. **Never silently retry an uncertain comment or status write**, even if a later read looks unchanged. The write may have completed. Refresh or tapping old controls will not unlock it. This can also hold a write that never reached Seerr; it favors avoiding duplicate comments over automatic completion. Exactly-once comment delivery cannot be promised.
+
+For an existing issue alert with a known stored message ID, reply to that alert with `/issue <issue-id>` to refresh it and attach the opt-in controls, without reannouncing it. A command on a different issue's message is rejected. Legacy records without message IDs can be explicitly bound through the local recovery command below, only after reviewing the issue/message mapping.
+
+### Review an uncertain issue write locally
+
+Stop the worker and back up its current database first. These commands use the same instance lock, read no credentials and make no HTTP calls. The listing contains operation ID, issue ID, action, phase and remote reference, without draft text or tokens.
+
+```
+python -m approvalbot.recovery issue-list
+python -m approvalbot.recovery issue-record --operation 1 --verified-result applied --acknowledge-review
+```
+
+After independently checking Seerr, record `applied` or `not_applied`. This records the operator's review and releases the hold; it **does not retry the old write**, revive its confirmation, or infer success from a later snapshot. If more work is needed, start a new explicit Telegram action. Incorrect manual reconciliation can still lead an operator to submit a duplicate; the bot cannot prove a lost acknowledgement's outcome. Issue-write recovery is separate from notice-delivery retry.
+
+For a legacy issue notice whose ID/message mapping has been independently reviewed, this binds the existing message locally without sending anything or unlocking uncertain writes:
+
+```
+python -m approvalbot.recovery issue-bind --id 123 --message-id 456 --acknowledge-review
+```
+
+Then, with issue writes explicitly enabled later, reply to that same Telegram alert with `/issue 123`. A message ID already bound to another notice is refused. Put `--state-path data/state.sqlite3` before the command when selecting the state file.
+
 ### Delivery and lost acknowledgements
 
 Before sending a notice, the bot commits a separate delivery claim to SQLite. A valid Telegram reply records the message ID. A timeout, server error, malformed reply, or crash during the send becomes **delivery uncertain** and is **not automatically resent**, including after restart. Other notices continue normally. An explicit Telegram rate-limit refusal (429) is safe to retry at a later poll. Other definite refusals are held as **blocked** until reviewed.
 
-A definitive photo refusal (400) is checkpointed before attempting text with the same buttons. After a restart, a checkpointed text fallback stays text. An ambiguous photo send never triggers text fallback: Telegram might already have delivered the photo. Issues use the same delivery protection and remain action-free.
+A definitive photo refusal (400) is checkpointed before attempting text with the same buttons. After a restart, a checkpointed text fallback stays text. An ambiguous photo send never triggers text fallback: Telegram might already have delivered the photo. Issues use the same delivery protection; enabling issue actions does not reannounce them or reset their delivery state.
 
 This is **not exactly-once delivery**. Telegram's send methods offer no client idempotency key or way to search outgoing DM history to resolve a lost reply. Holding ambiguous sends avoids automatic duplicates but may omit a notice, including a crash after the claim was stored but before the network call. A human must reconcile those cases. A tap from the authorized user in the authorized chat proves a request notice arrived and automatically confirms its delivery; decision checks still run normally. No age-based expiry is introduced.
 
@@ -88,7 +132,7 @@ On upgrade from the old schema, confirmed notices stay confirmed. Unconfirmed le
 
 ## Compatibility
 
-The bot relies on internal APIs that can change with any update. The shapes below come from the tagged public source, and all except the content of Seerr issues were also checked on live servers.
+The bot relies on APIs that can change with any update. Prior deployment observations cover authentication, request delivery and request decisions. Issue-action behavior was checked offline against the supplied tagged source and mocks only; neither real issue content nor these new issue writes were live-tested.
 
 - **Seerr v3.5.2:** `/api/v1/auth/local`, `/api/v1/request`, `/api/v1/issue`, `/api/v1/movie/{id}`, `/api/v1/tv/{id}` and `/api/v1/request/{id}/approve|decline`. Expired sessions answer 403. Seerr's optional CSRF protection is **not supported** and would block sign-in and decisions.
 - **Spokarr v0.16.1:** `/api/auth/login`, `/api/requests` and `/api/requests/{id}/approve|decline`. These are undocumented. Approving also searches for a release, so it can take over a minute. The bot waits up to 3 minutes, and other taps wait during that time.
@@ -96,7 +140,7 @@ The bot relies on internal APIs that can change with any update. The shapes belo
 
 ## Privacy
 
-- Titles, synopses, requester names and issue comments are sent to Telegram and kept in the state file. Protect that file.
+- Titles, synopses, requester names, issue comments and operator drafts are sent to Telegram or kept in the state file. Protect the database and its backups. Drafts/tokens and confirmed or uncertain operation records are retained to prevent replay; there is no automatic purge.
 - Logs contain only fixed event names, the service name and an HTTP status.
 - Links and known secrets are removed from message text.
 - Artwork is limited to `image.tmdb.org` and `m.media-amazon.com`. Telegram downloads it; the bot never does.

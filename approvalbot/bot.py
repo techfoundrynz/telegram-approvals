@@ -24,6 +24,7 @@ class Telegram:
     def __init__(self, http, chat_id, sleep=time.sleep, secrets=()):
         self.http, self.chat_id, self.sleep = http, chat_id, sleep
         self.secrets = sorted((s for s in secrets if s), key=len, reverse=True)
+        self.issue_writes = False
 
     def clean(self, value, limit=TEXT_LIMIT):
         for secret in self.secrets:
@@ -49,7 +50,8 @@ class Telegram:
 
     def updates(self, offset):
         updates = retry_read(lambda: self.call("getUpdates", {
-            "offset": offset, "timeout": 20, "allowed_updates": ["callback_query"]}), self.sleep)
+            "offset": offset, "timeout": 20,
+            "allowed_updates": ["callback_query", "message"] if self.issue_writes else ["callback_query"]}), self.sleep)
         if not isinstance(updates, list):
             raise ProtocolError("invalid updates")
         return updates
@@ -65,8 +67,12 @@ class Telegram:
         payload = {"chat_id": self.chat_id, "parse_mode": "HTML"}
         if kind == "request":
             payload["reply_markup"] = self.buttons(token)
+        elif self.issue_writes:
+            from .issues import IssueWorkflow
+            payload["reply_markup"] = IssueWorkflow.buttons(token)
         text = self.render(heading + "\nTitle: " + title,
-                           "\n\nInformational only." if kind == "issue" else "")
+                           ("\n\nActions require confirmation." if self.issue_writes else "\n\nInformational only.")
+                           if kind == "issue" else "")
         if kind == "request" and safe_artwork(artwork):
             result = self.call("sendPhoto", {**payload, "photo": artwork, "caption": text})
         else:
@@ -113,11 +119,14 @@ class Telegram:
 
 
 class Bot:
-    def __init__(self, state, services, telegram, user_id, chat_id):
+    def __init__(self, state, services, telegram, user_id, chat_id, issue_writes=False):
         if type(user_id) is not int or type(chat_id) is not int or user_id <= 0 or chat_id <= 0:
             raise ValueError("positive numeric private user and chat IDs required")
         self.state, self.services, self.telegram = state, services, telegram
         self.user_id, self.chat_id = user_id, chat_id
+        self.telegram.issue_writes = issue_writes
+        from .issues import IssueWorkflow
+        self.issues = IssueWorkflow(self) if issue_writes else None
 
     def poll(self):
         for source, service in self.services.items():
@@ -184,7 +193,11 @@ class Bot:
         if not isinstance(query.get("id"), str) or not query["id"]:
             return
         data = query.get("data")
-        if not self.authorized(query) or not isinstance(data, str) or not re.fullmatch(r"[ad]:[\w-]{32}", data):
+        if not self.authorized(query) or not isinstance(data, str):
+            return self.ack(query, "Rejected")
+        if data.startswith(("i:", "j:")):
+            return self.issues.callback(query) if self.issues else self.ack(query, "Issue writes are disabled")
+        if not re.fullmatch(r"[ad]:[A-Za-z0-9_-]{32}", data):
             return self.ack(query, "Rejected")
         action, token = "approve" if data[0] == "a" else "decline", data[2:]
         source, kind, ident, status = self.state.lookup(token) or (None, None, None, None)
@@ -248,6 +261,8 @@ class Bot:
                 continue
             if isinstance(update.get("callback_query"), dict):
                 self.callback(update["callback_query"])
+            elif self.issues and isinstance(update.get("message"), dict):
+                self.issues.message(update["message"])
             self.state.advance(update["update_id"])
         return True
 

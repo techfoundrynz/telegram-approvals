@@ -26,7 +26,7 @@ class MessageLayout(unittest.TestCase):
         self.w.bot.poll()
         message, = self.w.telegram.sent
         self.assertEqual(message["text"], "<b>🚨 SEERR — ISSUE REPORTED</b>\nTitle: Example Show\n"
-                         "Type: Audio · Season: 1 · Episode: 3\n\nDescription: Dialogue is missing."
+                         "Issue ID: 9\nType: Audio · Season: 1 · Episode: 3\n\nDescription: Dialogue is missing."
                          "\n\nInformational only.")
         self.assertEqual((message["method"], message["parse_mode"]), ("sendMessage", "HTML"))
         self.assertNotIn("reply_markup", message)
@@ -50,7 +50,7 @@ class MessageLayout(unittest.TestCase):
         self.w.seerr.issues = [{"id": 9}]
         self.w.bot.poll()
         self.assertEqual(self.w.telegram.sent[0]["text"],
-                         "<b>🚨 SEERR — ISSUE REPORTED</b>\nTitle: Issue #9\nType: Unknown\n\n"
+                         "<b>🚨 SEERR — ISSUE REPORTED</b>\nTitle: Issue #9\nIssue ID: 9\nType: Unknown\n\n"
                          "Description: No description available\n\nInformational only.")
         self.assertNotIn("reply_markup", self.w.telegram.sent[0])
 

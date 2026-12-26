@@ -12,6 +12,7 @@
   <ExtraParams>--user 99:100 --read-only --cap-drop ALL --security-opt no-new-privileges --restart unless-stopped</ExtraParams>
   <Config Name="Data" Target="/app/data" Default="/mnt/user/appdata/telegram-approvals" Mode="rw" Description="Remembers sent messages and decisions" Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/telegram-approvals</Config>
   <Config Name="Enable" Target="BOT_ENABLE_NETWORK" Default="1" Mode="" Description="1 to run, 0 to refuse to start" Type="Variable" Display="always" Required="true" Mask="false">1</Config>
+  <Config Name="Enable issue writes" Target="BOT_ENABLE_ISSUE_WRITES" Default="0" Mode="" Description="Optional: 1 enables confirmed issue replies/status actions; requires suitable Seerr issue permissions" Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
   <Config Name="Telegram bot token" Target="TELEGRAM_BOT_TOKEN" Default="" Mode="" Description="From BotFather" Type="Variable" Display="always" Required="true" Mask="true"></Config>
   <Config Name="Telegram user ID" Target="TELEGRAM_USER_ID" Default="" Mode="" Description="Numeric ID of the only person who may decide" Type="Variable" Display="always" Required="true" Mask="false"></Config>
   <Config Name="Telegram chat ID" Target="TELEGRAM_CHAT_ID" Default="" Mode="" Description="Numeric ID of that person's private chat with the bot" Type="Variable" Display="always" Required="true" Mask="false"></Config>

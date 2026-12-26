@@ -58,6 +58,14 @@ class SeerrServer:
         self.session, self.password_ok, self.permitted = False, True, True
         self.decision = None  # Override: status, bytes or exception.
         self.before_page = None
+        self.issue_manage, self.issue_create = True, False
+        self.issue_write_result, self.after_issue_write = None, None
+        self.issue_posts = []
+
+    def add_issue(self, ident, status=1, **extra):
+        self.issues.append({"id": ident, "status": status, "issueType": 2,
+                            "createdBy": {"id": 20}, "updatedAt": "synthetic-revision-1",
+                            "comments": [{"id": ident * 100, "message": "Example problem."}], **extra})
 
     def add(self, ident, tmdb=None, **extra):
         tmdb = tmdb or ident + 500
@@ -75,9 +83,38 @@ class SeerrServer:
         if path in ("/api/v1/request", "/api/v1/issue"):
             if self.before_page:
                 self.before_page(int(query["skip"]))
-            rows = self.issues if path.endswith("issue") else [r for r in self.requests if r["status"] == 1]
+            rows = ([r for r in self.issues if query.get("filter") != "open" or r.get("status", 1) == 1]
+                    if path.endswith("issue") else [r for r in self.requests if r["status"] == 1])
             start = int(query["skip"])
             return {"pageInfo": {"results": len(rows)}, "results": rows[start:start + int(query["take"])]}
+        if path.startswith("/api/v1/issue/"):
+            ident = int(path.split("/")[4])
+            row = next((r for r in self.issues if r["id"] == ident), None)
+            if row is None:
+                return 500  # Tagged GET/write handlers report missing issues as 500.
+            if method == "GET":
+                return row
+            action = path.rsplit("/", 1)[-1]
+            self.issue_posts.append((path, body))
+            if not self.issue_manage and not self.issue_create:
+                return 403
+            if not self.issue_manage and row["createdBy"]["id"] != 9:
+                return 403 if action == "comment" else 401
+            if self.issue_write_result is not None:
+                if isinstance(self.issue_write_result, BaseException):
+                    raise self.issue_write_result
+                return self.issue_write_result
+            if action == "comment":
+                comment_id = max([c["id"] for c in row["comments"]] + [0]) + 1
+                row["comments"].append({"id": comment_id, "message": body["message"]})
+            elif action in ("resolved", "open"):
+                row["status"] = 2 if action == "resolved" else 1
+            else:
+                return 400
+            row["updatedAt"] = row["updatedAt"] + "-changed"
+            if self.after_issue_write is not None:
+                raise self.after_issue_write
+            return row
         if method == "POST":
             if isinstance(self.decision, BaseException):
                 raise self.decision
@@ -149,8 +186,9 @@ class TelegramServer:
 class World:
     """A complete bot wired to synthetic servers."""
 
-    def __init__(self, path=":memory:"):
+    def __init__(self, path=":memory:", issue_writes=False):
         self.clock, self.path = Clock(), path
+        self.issue_writes = issue_writes
         self.seerr, self.spokarr, self.telegram = SeerrServer(), SpokarrServer(), TelegramServer()
         self.start()
 
@@ -166,7 +204,8 @@ class World:
                            page_size=2, **timing),
             "spokarr": Spokarr(self.spokarr_http, "/api/auth/login", {"username": "bot", "password": "p-spokarr"}, **timing)}
         self.bot = Bot(self.state, self.services,
-                       Telegram(self.telegram_http, CHAT, self.clock.sleep, (TOKEN, "p-seerr", "p-spokarr")), USER, CHAT)
+                       Telegram(self.telegram_http, CHAT, self.clock.sleep, (TOKEN, "p-seerr", "p-spokarr")), USER, CHAT,
+                       self.issue_writes)
 
     def close(self):
         self.state.close()

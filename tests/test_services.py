@@ -77,9 +77,9 @@ class SeerrTests(unittest.TestCase):
             {"id": 2, "issueType": 9, "media": None, "comments": []},
             {"id": 3}]
         self.assertEqual([p.title for p in self.s.issues()], [
-            "Example Show\nType: Subtitles · Season: 1 · Episode: 4\n\nDescription: Out of sync",
-            "Issue #2\nType: Unknown\n\nDescription: No description available",
-            "Issue #3\nType: Unknown\n\nDescription: No description available"])
+            "Example Show\nIssue ID: 1\nType: Subtitles · Season: 1 · Episode: 4\n\nDescription: Out of sync",
+            "Issue #2\nIssue ID: 2\nType: Unknown\n\nDescription: No description available",
+            "Issue #3\nIssue ID: 3\nType: Unknown\n\nDescription: No description available"])
 
     def test_invalid_responses_fail_closed(self):
         for reply in ([], {}, {"results": []}, {"results": [{}], "pageInfo": {"results": 1}},

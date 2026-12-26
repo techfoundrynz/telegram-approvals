@@ -2,6 +2,8 @@ import secrets
 import sqlite3
 import time
 
+from .issue_state import IssueOperations
+
 
 class State:
     """Durable record of notices and decisions.
@@ -37,6 +39,7 @@ class State:
                 self.db.execute("UPDATE notices SET delivery_status=CASE WHEN notified=1 THEN 'sent' ELSE 'uncertain' END")
             if "message_id" not in columns:
                 self.db.execute("ALTER TABLE notices ADD COLUMN message_id INTEGER")
+        self.issue_ops = IssueOperations(self.db, self.now)
 
     def close(self):
         self.db.close()
@@ -46,6 +49,7 @@ class State:
         with self.db:
             self.db.execute("UPDATE notices SET status='uncertain' WHERE status='claimed'")
             self.db.execute("UPDATE notices SET delivery_status='uncertain' WHERE delivery_status='sending'")
+            self.db.execute("UPDATE issue_operations SET phase='uncertain' WHERE phase='claimed'")
 
     def offset(self):
         row = self.db.execute("SELECT value FROM meta WHERE key='offset'").fetchone()
