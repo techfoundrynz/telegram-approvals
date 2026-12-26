@@ -255,13 +255,13 @@ class Seerr(SessionService):
             first = comments[0] if isinstance(comments, list) and comments else {}
             value = row.get("issueType")
             kinds = {1: "Video", 2: "Audio", 3: "Subtitles", 4: "Other"}
-            facts = [(kinds.get(value, "Unknown") if type(value) is int else "Unknown") + " issue"]
+            facts = ["Type: " + (kinds.get(value, "Unknown") if type(value) is int else "Unknown")]
             for key, text in (("problemSeason", "Season"), ("problemEpisode", "Episode")):
                 if type(row.get(key)) is int and 0 < row[key] < 10000:  # 0 means "all".
-                    facts.append(f"{text} {row[key]}")
+                    facts.append(f"{text}: {row[key]}")
             message = label(first.get("message") if isinstance(first, dict) else None,
                             "No description available", 450)
-            result.append(Pending(ident, f"{title or f'Issue #{ident}'}\n{' · '.join(facts)}\n\n{message}"))
+            result.append(Pending(ident, f"{title or f'Issue #{ident}'}\n{' · '.join(facts)}\n\nDescription: {message}"))
         return result
 
     def decision_path(self, ident, action):

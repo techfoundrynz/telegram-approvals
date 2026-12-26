@@ -130,7 +130,7 @@ class Delivery(unittest.TestCase):
             "title": "<a href='x'>T</a>\u202e", "overview": f"{TOKEN} http://10.0.0.5:5055/x www.example.invalid " + "<&>" * 900}
         self.w.bot.poll()
         text = self.w.telegram.sent[0]["text"]
-        self.assertTrue(text.startswith("<b>Seerr request: &lt;a href="))
+        self.assertTrue(text.startswith("<b>📥 SEERR — REQUEST</b>\nTitle: &lt;a href="))
         plain = html.unescape(re.sub(r"</?b>", "", text))
         self.assertLessEqual(len(plain), 900)
         for leaked in (TOKEN, "10.0.0.5", "www.example", "\u202e"):

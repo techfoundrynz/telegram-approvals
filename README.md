@@ -8,9 +8,9 @@ It needs Python 3.11 or later and has no other dependencies.
 
 ## What you see
 
-- **Requests:** title and year, type, 4K, length, genres, rating, seasons or author/narrator/series, requester, synopsis, and a poster or cover when one is safely available. Missing details are left out or replaced with a plain fallback.
+- **Requests:** a bold `📥 SOURCE — REQUEST` banner, followed by the labeled title and year, type, 4K, length, genres, rating, seasons or author/narrator/series, requester, synopsis, and a poster or cover when one is safely available. Missing details are left out or replaced with a plain fallback. Approve/Decline buttons appear only on requests.
 - **After a tap:** the buttons disappear and the message ends with the outcome, for example `Outcome: Approved (download started)`. Failed edits are retried. If Telegram still cannot update the message, the decision remains stored; tap again later to refresh the outcome without repeating the decision. No extra outcome message is sent.
-- **Issues:** type, season/episode and the first comment. Issue messages have no buttons.
+- **Issues:** the same banner-and-title layout, with a bold `🚨 SEERR — ISSUE REPORTED` alert banner, a labeled type, season/episode when present, and the first comment labeled as the description. Missing media details fall back to a media identifier or issue number; missing type/description use plain fallbacks. Messages end with `Informational only.` and have no buttons. Untrusted text remains escaped, scrubbed and bounded. Existing sent notices are not edited or reannounced just for the new styling; deduplication and held-delivery recovery are unchanged.
 
 On the first run, every request that is already pending and every issue that is already open is announced once. Issues that are already resolved are not announced. An issue that is reopened is not announced again.
 

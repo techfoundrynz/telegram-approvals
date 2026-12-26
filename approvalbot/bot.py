@@ -60,11 +60,13 @@ class Telegram:
                                      {"text": "Decline", "callback_data": "d:" + token}]] if token else []}
 
     def notify(self, source, kind, title, token, artwork=None):
-        heading = f"{source.capitalize()} {'request' if kind == 'request' else 'issue'}: "
+        heading = (f"📥 {source.upper()} — REQUEST" if kind == "request" else
+                   f"🚨 {source.upper()} — ISSUE REPORTED")
         payload = {"chat_id": self.chat_id, "parse_mode": "HTML"}
         if kind == "request":
             payload["reply_markup"] = self.buttons(token)
-        text = self.render(heading + title)
+        text = self.render(heading + "\nTitle: " + title,
+                           "\n\nInformational only." if kind == "issue" else "")
         if kind == "request" and safe_artwork(artwork):
             result = self.call("sendPhoto", {**payload, "photo": artwork, "caption": text})
         else:
