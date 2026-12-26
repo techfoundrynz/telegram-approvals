@@ -22,6 +22,8 @@ python -m unittest discover -s tests -t .
 
 Every HTTP call is faked, so the tests need no network, accounts or credentials.
 
+The [CI image audit](ci/README.md) is also tested with synthetic Docker-save archives. Every PR, main-branch push and manual image build uses a closed context from the exact committed revision, then checks the captured image ID, config and all project-added layers. Publishing additionally requires the audited receipt and both existing tags to match that same image. PRs retain the existing non-publishing condition. No third-party scanner is installed; diagnostics use fixed codes without candidate values or paths. Actual Docker/GitHub execution remains unverified locally.
+
 ## Settings
 
 All settings come from environment variables. The bot refuses to start if one is missing or invalid.

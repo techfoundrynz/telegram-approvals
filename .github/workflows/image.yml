@@ -26,24 +26,61 @@ jobs:
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
+      - name: Prepare closed context from the exact committed revision
+        run: |
+          set -euo pipefail
+          python3 ci/audit_image.py prepare --revision "$GITHUB_SHA" --context "$RUNNER_TEMP/approved-context"
       - name: Build
         run: |
-          docker build --pull -t "$IMAGE:latest" -t "$IMAGE:sha-${GITHUB_SHA::12}" \
+          set -euo pipefail
+          docker build --pull --iidfile "$RUNNER_TEMP/image-id" -t "$IMAGE:latest" -t "$IMAGE:sha-${GITHUB_SHA::12}" \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
-            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" "$RUNNER_TEMP/approved-context"
+      - name: Audit the exact image config and every project-added layer
+        run: |
+          set -euo pipefail
+          image_id=$(cat "$RUNNER_TEMP/image-id" 2>/dev/null) || { echo 'audit_failed code=image_id'; exit 1; }
+          if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'audit_failed code=image_id'
+            exit 1
+          fi
+          if ! docker image save "$image_id" --output "$RUNNER_TEMP/image.tar" 2>/dev/null; then
+            echo 'audit_failed code=image_export'
+            exit 1
+          fi
+          python3 ci/audit_image.py image --revision "$GITHUB_SHA" --context "$RUNNER_TEMP/approved-context" \
+            --archive "$RUNNER_TEMP/image.tar" --image-id "$image_id" --receipt "$RUNNER_TEMP/audit-receipt.json"
       - name: Check that it starts, refuses to run unconfigured, and holds only the bot
         run: |
+          set -euo pipefail
+          image_id=$(cat "$RUNNER_TEMP/image-id" 2>/dev/null) || { echo 'audit_failed code=image_id'; exit 1; }
+          if [[ ! "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'audit_failed code=image_id'
+            exit 1
+          fi
           code=0
-          docker run --rm --read-only --cap-drop ALL --user 99:100 "$IMAGE:latest" 2> output || code=$?
-          cat output
-          test "$code" = 2
-          grep -q "network disabled" output
-          docker run --rm --entrypoint find "$IMAGE:latest" /app -type f | sort | tee files
-          ! grep -vE '^/app/approvalbot/[a-z_]+\.py$' files
+          docker run --rm --network none --read-only --cap-drop ALL --user 99:100 "$image_id" > "$RUNNER_TEMP/output" 2>&1 || code=$?
+          if [[ "$code" != 2 ]] || ! grep -q "network disabled" "$RUNNER_TEMP/output"; then
+            echo 'audit_failed code=runtime_start'
+            exit 1
+          fi
+          if ! docker run --rm --network none --entrypoint find "$image_id" /app -type f > "$RUNNER_TEMP/files" 2>/dev/null; then
+            echo 'audit_failed code=runtime_files'
+            exit 1
+          fi
+          python3 ci/audit_image.py runtime --revision "$GITHUB_SHA" --runtime-listing "$RUNNER_TEMP/files"
       - name: Publish
         if: github.event_name != 'pull_request'
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
+          image_id=$(cat "$RUNNER_TEMP/image-id" 2>/dev/null) || { echo 'audit_failed code=image_id'; exit 1; }
+          if ! docker image ls --no-trunc --format '{{json .}}' "$IMAGE" > "$RUNNER_TEMP/tags.jsonl" 2>/dev/null; then
+            echo 'audit_failed code=tag_inventory'
+            exit 1
+          fi
+          python3 ci/audit_image.py tags --revision "$GITHUB_SHA" --image-id "$image_id" \
+            --repository "$IMAGE" --tag-inventory "$RUNNER_TEMP/tags.jsonl" --receipt "$RUNNER_TEMP/audit-receipt.json"
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push --all-tags "$IMAGE"
