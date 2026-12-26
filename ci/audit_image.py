@@ -28,6 +28,14 @@ DOCKERIGNORE = b"*\n!approvalbot/\n!approvalbot/*.py\n!Dockerfile\n"
 MAX_FILE = 1_000_000
 MAX_JSON = 2_000_000
 MAX_LAYER = 16_000_000
+INDEX_TYPES = frozenset(("application/vnd.oci.image.index.v1+json",
+                         "application/vnd.docker.distribution.manifest.list.v2+json"))
+MANIFEST_TYPES = frozenset(("application/vnd.oci.image.manifest.v1+json",
+                            "application/vnd.docker.distribution.manifest.v2+json"))
+CONFIG_TYPES = frozenset(("application/vnd.oci.image.config.v1+json",
+                          "application/vnd.docker.container.image.v1+json"))
+LAYER_TYPES = frozenset(("application/vnd.oci.image.layer.v1.tar", "application/vnd.oci.image.layer.v1.tar+gzip",
+                         "application/vnd.docker.image.rootfs.diff.tar", "application/vnd.docker.image.rootfs.diff.tar.gzip"))
 # The same narrow, explicit pattern families used in the offline review, not an external scanner.
 SECRET_PATTERNS = (
     rb"\b[0-9]{6,}:[A-Za-z0-9_-]{20,}\b",
@@ -156,6 +164,100 @@ def json_object(data):
         raise AuditError("json_format") from None
 
 
+def descriptor_data(descriptor, data, allowed_types):
+    require(isinstance(descriptor, dict) and isinstance(descriptor.get("mediaType"), str)
+            and descriptor["mediaType"] in allowed_types, "descriptor_type")
+    require(type(descriptor.get("size")) is int and descriptor["size"] == len(data), "descriptor_size")
+    require(descriptor.get("digest") == "sha256:" + digest(data), "descriptor_identity")
+    # No remote descriptor URLs, embedded alternatives or credential/helper lookups.
+    require(descriptor.get("urls") in (None, []) and "data" not in descriptor, "external_descriptor")
+
+
+def descriptor_blob(archive, members, descriptor, allowed_types, limit):
+    require(isinstance(descriptor, dict) and isinstance(descriptor.get("mediaType"), str)
+            and descriptor["mediaType"] in allowed_types, "descriptor_type")
+    ident = descriptor.get("digest")
+    require(isinstance(ident, str) and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", ident)), "descriptor_identity")
+    name = "blobs/sha256/" + ident.removeprefix("sha256:")
+    require(name in members, "descriptor_missing")
+    data = member_bytes(archive, members[name], limit)
+    descriptor_data(descriptor, data, allowed_types)
+    check_secrets(data)
+    return data
+
+
+def image_manifest(data):
+    manifest = json_object(data)
+    require(isinstance(manifest, dict) and type(manifest.get("schemaVersion")) is int and manifest["schemaVersion"] == 2
+            and isinstance(manifest.get("mediaType"), str) and manifest["mediaType"] in MANIFEST_TYPES
+            and isinstance(manifest.get("layers"), list),
+            "descriptor_manifest")
+    return manifest
+
+
+def verify_attestation(archive, members, descriptor, image_digest):
+    annotations = descriptor.get("annotations")
+    require(isinstance(annotations, dict)
+            and annotations.get("vnd.docker.reference.type") == "attestation-manifest"
+            and annotations.get("vnd.docker.reference.digest") == image_digest
+            and descriptor.get("platform") == {"architecture": "unknown", "os": "unknown"}, "attestation_reference")
+    manifest = image_manifest(descriptor_blob(archive, members, descriptor, MANIFEST_TYPES, MAX_JSON))
+    raw_config = descriptor_blob(archive, members, manifest.get("config"), CONFIG_TYPES, MAX_JSON)
+    config = json_object(raw_config)
+    require(isinstance(config, dict) and config.get("architecture") == "unknown" and config.get("os") == "unknown",
+            "attestation_config")
+    settings = config.get("config", {})
+    require(isinstance(settings, dict) and settings.get("Cmd") in (None, [])
+            and settings.get("Entrypoint") in (None, []), "attestation_config")
+    require(0 < len(manifest["layers"]) <= 8, "attestation_layers")
+    for layer in manifest["layers"]:
+        statement = json_object(descriptor_blob(archive, members, layer, {"application/vnd.in-toto+json"}, MAX_JSON))
+        require(isinstance(statement, dict), "attestation_format")
+
+
+def resolve_image_identity(archive, members, image_id, raw_config):
+    """Config IDs (classic) or a cryptographically bound OCI manifest/index chain."""
+    config_id = "sha256:" + digest(raw_config)
+    if image_id == config_id:
+        return None  # Existing classic config/diff-ID proof remains unchanged.
+    name = "blobs/sha256/" + image_id.removeprefix("sha256:")
+    require(name in members, "image_identity")
+    data = member_bytes(archive, members[name], MAX_JSON)
+    require("sha256:" + digest(data) == image_id, "image_identity")
+    check_secrets(data)
+    root = json_object(data)
+    require(isinstance(root, dict) and type(root.get("schemaVersion")) is int and root["schemaVersion"] == 2,
+            "descriptor_manifest")
+    platform = None
+    require(isinstance(root.get("mediaType"), str), "descriptor_type")
+    if root["mediaType"] in INDEX_TYPES:
+        descriptors = root.get("manifests")
+        require(isinstance(descriptors, list) and 0 < len(descriptors) <= 9
+                and all(isinstance(d, dict) for d in descriptors), "descriptor_index")
+        runnable, attestations = [], []
+        for descriptor in descriptors:
+            annotations = descriptor.get("annotations", {})
+            require(isinstance(annotations, dict), "descriptor_index")
+            (attestations if annotations.get("vnd.docker.reference.type") == "attestation-manifest" else runnable).append(descriptor)
+        require(len(runnable) == 1, "image_platform_count")
+        descriptor = runnable[0]
+        platform = descriptor.get("platform")
+        require(isinstance(platform, dict) and platform.get("os") == "linux"
+                and platform.get("architecture") in ("amd64", "arm64"), "image_platform")
+        manifest = image_manifest(descriptor_blob(archive, members, descriptor, MANIFEST_TYPES, MAX_JSON))
+        for attestation in attestations:
+            verify_attestation(archive, members, attestation, descriptor["digest"])
+    else:
+        manifest = image_manifest(data)
+    descriptor_data(manifest.get("config"), raw_config, CONFIG_TYPES)
+    config = json_object(raw_config)
+    require(isinstance(config, dict) and config.get("os") == "linux"
+            and config.get("architecture") in ("amd64", "arm64"), "image_platform")
+    if platform is not None:
+        require(platform["os"] == config["os"] and platform["architecture"] == config["architecture"], "image_platform")
+    return manifest["layers"]
+
+
 def project_boundary(config):
     history = config.get("history")
     rootfs = config.get("rootfs")
@@ -236,8 +338,8 @@ def audit_image(archive_path, sources, revision, image_id):
         config_name = safe_name(manifest.get("Config"))
         require(config_name in members, "config_missing")
         raw_config = member_bytes(archive, members[config_name], MAX_JSON)
-        require("sha256:" + digest(raw_config) == image_id, "image_identity")
         check_secrets(raw_config)
+        descriptors = resolve_image_identity(archive, members, image_id, raw_config)
         config = json_object(raw_config)
         require(isinstance(config, dict), "config_format")
         settings = config.get("config")
@@ -253,11 +355,26 @@ def audit_image(archive_path, sources, revision, image_id):
         boundary, diffs = project_boundary(config)
         layers = manifest.get("Layers")
         require(isinstance(layers, list) and len(layers) == len(diffs), "manifest_layers")
+        if descriptors is not None:
+            require(len(descriptors) == len(layers), "manifest_layers")
+            # All descriptors must be local supported layer types, including the out-of-scope base.
+            for descriptor in descriptors:
+                require(isinstance(descriptor, dict) and isinstance(descriptor.get("mediaType"), str)
+                        and descriptor["mediaType"] in LAYER_TYPES
+                        and isinstance(descriptor.get("digest"), str)
+                        and bool(re.fullmatch(r"sha256:[0-9a-f]{64}", descriptor["digest"]))
+                        and type(descriptor.get("size")) is int and descriptor["size"] >= 0
+                        and descriptor.get("urls") in (None, []) and "data" not in descriptor, "descriptor_type")
         seen_files, seen_dirs = set(), set()
         for index in range(boundary, len(layers)):
             name = safe_name(layers[index])
             require(name in members, "layer_missing")
             raw = member_bytes(archive, members[name], MAX_LAYER)
+            if descriptors is not None:
+                # Bind each project distribution blob to the captured manifest AND its config diff-ID.
+                descriptor_data(descriptors[index], raw, LAYER_TYPES)
+                compressed = descriptors[index]["mediaType"].endswith(("+gzip", ".gzip"))
+                require(compressed == raw.startswith(b"\x1f\x8b"), "layer_encoding")
             uncompressed = inspect_layer(raw, sources, seen_files, seen_dirs)
             require("sha256:" + digest(uncompressed) == diffs[index], "layer_identity")
             # Classic Docker-save exports may include intermediate layer JSON metadata.
