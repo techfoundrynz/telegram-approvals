@@ -123,6 +123,7 @@ class TelegramServer:
     def __init__(self):
         self.updates, self.fail = [], {}
         self.sent, self.edits, self.acks = [], [], []
+        self.after_send = None  # Simulate acceptance followed by a lost reply or process crash.
 
     def __call__(self, method, path, query, body):
         name = path.rsplit("/", 1)[-1]
@@ -135,6 +136,12 @@ class TelegramServer:
         if name == "getUpdates":
             return {"ok": True, "result": [u for u in self.updates if u["update_id"] >= body["offset"]]}
         target = {"answerCallbackQuery": self.acks, "editMessageText": self.edits, "editMessageCaption": self.edits}
+        if name in ("sendMessage", "sendPhoto"):
+            ident = len(self.sent) + 7
+            self.sent.append({"method": name, **body, "message_id": ident})
+            if self.after_send is not None:
+                raise self.after_send
+            return {"ok": True, "result": {"message_id": ident, "chat": {"id": CHAT, "type": "private"}}}
         target.get(name, self.sent).append({"method": name, **body})
         return {"ok": True, "result": True}
 
@@ -175,7 +182,7 @@ class World:
         sent = self.telegram.sent[index]
         key = "caption" if "caption" in sent else "text"
         query = {"id": "cb", "from": {"id": USER}, "data": f"{action}:{token or self.token(index)}",
-                 "message": {"message_id": 7, "chat": {"id": CHAT, "type": "private"}, key: sent[key],
+                 "message": {"message_id": sent.get("message_id", 7), "chat": {"id": CHAT, "type": "private"}, key: sent[key],
                              **({"photo": [{}]} if key == "caption" else {})}}
         query.update(changes)
         self.telegram.updates.append({"update_id": len(self.telegram.updates) + 1, "callback_query": query})

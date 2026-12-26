@@ -2,14 +2,14 @@
 
 A small bot that sends each pending Seerr or Spokarr request to one private Telegram chat, with **Approve** and **Decline** buttons. It also announces reported Seerr issues. It never decides anything by itself.
 
-**Status: prototype.** Sign-in, message delivery, and approving and declining real requests have been checked with Seerr 3.5.2, Spokarr 0.16.1 and Telegram, using the published container on Unraid 7.3.2. Announcing a real Seerr issue has not been tested.
+**Status: prototype.** Prior deployment testing reportedly confirmed sign-in, message delivery, approval and decline. This revision is reviewed with offline mocks only. Announcing a real Seerr issue has not been tested; that live test has been waived. See [the offline review and release plan](REVIEW.md) for coverage and limitations.
 
 It needs Python 3.11 or later and has no other dependencies.
 
 ## What you see
 
 - **Requests:** title and year, type, 4K, length, genres, rating, seasons or author/narrator/series, requester, synopsis, and a poster or cover when one is safely available. Missing details are left out or replaced with a plain fallback.
-- **After a tap:** the buttons disappear and the message ends with the outcome, for example `Outcome: Approved (download started)`.
+- **After a tap:** the buttons disappear and the message ends with the outcome, for example `Outcome: Approved (download started)`. Failed edits are retried. If Telegram still cannot update the message, the decision remains stored; tap again later to refresh the outcome without repeating the decision. No extra outcome message is sent.
 - **Issues:** type, season/episode and the first comment. Issue messages have no buttons.
 
 On the first run, every request that is already pending and every issue that is already open is announced once. Issues that are already resolved are not announced. An issue that is reopened is not announced again.
@@ -64,7 +64,27 @@ All settings come from environment variables. The bot refuses to start if one is
 
 An uncertain request stays locked until the service no longer lists it as pending.
 
-If Telegram accepts a message but the confirmation is lost, that message can appear twice. Both copies share the same claim, so this cannot cause a second decision.
+### Delivery and lost acknowledgements
+
+Before sending a notice, the bot commits a separate delivery claim to SQLite. A valid Telegram reply records the message ID. A timeout, server error, malformed reply, or crash during the send becomes **delivery uncertain** and is **not automatically resent**, including after restart. Other notices continue normally. An explicit Telegram rate-limit refusal (429) is safe to retry at a later poll. Other definite refusals are held as **blocked** until reviewed.
+
+A definitive photo refusal (400) is checkpointed before attempting text with the same buttons. After a restart, a checkpointed text fallback stays text. An ambiguous photo send never triggers text fallback: Telegram might already have delivered the photo. Issues use the same delivery protection and remain action-free.
+
+This is **not exactly-once delivery**. Telegram's send methods offer no client idempotency key or way to search outgoing DM history to resolve a lost reply. Holding ambiguous sends avoids automatic duplicates but may omit a notice, including a crash after the claim was stored but before the network call. A human must reconcile those cases. A tap from the authorized user in the authorized chat proves a request notice arrived and automatically confirms its delivery; decision checks still run normally. No age-based expiry is introduced.
+
+### Recover a held delivery locally
+
+Stop the bot first, then run the following against its persistent state file. These commands never read credentials or contact Telegram or either service, and they acquire the same instance lock as the bot. The listing includes only source, kind, request ID, decision status, delivery status and known message ID, without titles or callback tokens.
+
+```
+python -m approvalbot.recovery list
+python -m approvalbot.recovery confirm --source seerr --kind request --id 123
+python -m approvalbot.recovery retry --source seerr --kind request --id 123 --acknowledge-duplicate-risk
+```
+
+Use `--state-path data/state.sqlite3` **before** the action if the state location differs from the default. For issues use `--kind issue`; for Spokarr use `--source spokarr` and its request ID. After reviewing the Telegram chat, `confirm` suppresses further sends when the notice is already there. If it is absent, `retry` queues one new attempt on the next successful service poll after restart. It requires explicit acceptance of possible duplicates and retains the same callback token, so duplicate copies share one mutually exclusive decision claim. Neither command unlocks an ambiguous decision; handle that request in the service itself. A confirmed notice is not resent automatically.
+
+On upgrade from the old schema, confirmed notices stay confirmed. Unconfirmed legacy rows are conservatively held as delivery uncertain, since the old schema cannot prove whether an earlier send arrived. Review the recovery listing after upgrading. Back up the stopped database before an upgrade; preserve the database and its WAL together if copying a running instance. Deleting state loses deduplication. Use only one worker and persistent local storage.
 
 ## Compatibility
 

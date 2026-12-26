@@ -41,6 +41,9 @@ class Telegram:
     def call(self, method, payload, timeout=None):
         result = self.http.request("POST", "/" + method, payload, timeout=timeout)
         if not isinstance(result, dict) or result.get("ok") is not True:
+            code = result.get("error_code") if isinstance(result, dict) else None
+            if type(code) is int and 400 <= code <= 599:
+                raise RemoteError(code)
             raise ProtocolError("Telegram API failure")
         return result.get("result")
 
@@ -63,14 +66,15 @@ class Telegram:
             payload["reply_markup"] = self.buttons(token)
         text = self.render(heading + title)
         if kind == "request" and safe_artwork(artwork):
-            try:
-                self.call("sendPhoto", {**payload, "photo": artwork, "caption": text})
-                return
-            except RemoteError as error:
-                if error.status != 400:
-                    raise
-                # Telegram refused the image, so nothing was sent: send the same review as text.
-        self.call("sendMessage", {**payload, "text": text})
+            result = self.call("sendPhoto", {**payload, "photo": artwork, "caption": text})
+        else:
+            result = self.call("sendMessage", {**payload, "text": text})
+        ident = result.get("message_id") if isinstance(result, dict) else None
+        chat = result.get("chat") if isinstance(result, dict) else None
+        if (type(ident) is not int or ident <= 0 or not isinstance(chat, dict)
+                or type(chat.get("id")) is not int or chat["id"] != self.chat_id):
+            raise ProtocolError("delivery not confirmed")
+        return ident
 
     def outcome(self, query, answer, token=None):
         """Write the result into the message. Buttons stay only if a token is given."""
@@ -82,13 +86,12 @@ class Telegram:
                 "chat_id": self.chat_id, "message_id": message.get("message_id"), "parse_mode": "HTML",
                 key: self.render(original, OUTCOME + answer), "reply_markup": self.buttons(token)}):
             return
-        # The tap was already answered, so the result must still reach the chat somehow.
-        self.call("sendMessage", {"chat_id": self.chat_id, "parse_mode": "HTML",
-                                  "text": self.render(original.split("\n")[0], OUTCOME + answer)})
+        # An untracked fallback send has the same lost-acknowledgement problem as a new notice.
+        # The decision is durable; a later tap can safely retry this edit without a new decision.
+        raise ProtocolError("outcome edit unconfirmed")
 
     def edit(self, method, payload):
         """Repeating the same edit is harmless, so retry it. Returns False if it did not get through."""
-        unanswered = False
         for attempt in range(3):
             if attempt:
                 self.sleep(attempt)
@@ -97,12 +100,9 @@ class Telegram:
                 return True
             except FAILURES as error:
                 status = getattr(error, "status", None)
-                if status == 400 and unanswered:
-                    return True  # Most likely "not modified": the unanswered attempt had arrived.
                 log_failure("edit_failed", "telegram", "outcome", error)
                 if status is None or (status not in (0, 408, 429) and status < 500):
                     return False
-                unanswered = unanswered or status != 429
         return False
 
     def ack(self, callback_id, text):
@@ -131,14 +131,32 @@ class Bot:
 
     def deliver(self, source, kind):
         for token, title, artwork in self.state.unsent(source, kind):
+            if not self.state.claim_delivery(token):
+                continue
             try:
-                self.telegram.notify(source, kind, title, token, artwork)
+                message_id = self.telegram.notify(source, kind, title, token, artwork)
             except FAILURES as error:
+                if getattr(error, "status", 0) == 400 and kind == "request" and safe_artwork(artwork):
+                    # A definitive photo refusal permits text, with its own durable send claim.
+                    if self.state.photo_refused(token) and self.state.claim_delivery(token):
+                        try:
+                            message_id = self.telegram.notify(source, kind, title, token)
+                        except FAILURES as fallback_error:
+                            error = fallback_error
+                        else:
+                            self.state.sent(token, message_id)
+                            continue
                 log_failure("notify_failed", source, kind, error)
-                if getattr(error, "status", 0) == 400:
-                    continue  # Only this message was refused; do not block the others.
-                return  # Outage or rate limit: try again at the next poll.
-            self.state.sent(token)
+                code = getattr(error, "status", 0)
+                # Telegram's explicit 429 means not accepted. Other ambiguous errors are held.
+                disposition = "pending" if code == 429 else "blocked" if code in (400, 401, 403, 404) else "uncertain"
+                self.state.delivery_failed(token, disposition)
+                if disposition == "uncertain":
+                    LOG.warning("delivery_review_required")
+                if code == 429:
+                    return
+                continue  # Other notices/services need not be held by one ambiguous delivery.
+            self.state.sent(token, message_id)
 
     def authorized(self, query):
         sender, message = query.get("from"), query.get("message")
@@ -171,6 +189,10 @@ class Bot:
         service = self.services.get(source)
         if service is None or kind != "request":
             return self.ack(query, "No longer available")
+        message_id = query["message"].get("message_id")
+        if type(message_id) is int and message_id > 0:
+            # An authorized tap proves this notice reached the configured chat, even if its ack was lost.
+            self.state.sent(token, message_id)
         if status != "ready":
             self.ack(query, SETTLED[status])
             return self.outcome(query, SETTLED[status])

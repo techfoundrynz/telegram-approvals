@@ -22,8 +22,21 @@ class State:
                 source TEXT NOT NULL, kind TEXT NOT NULL, request_id TEXT NOT NULL,
                 token TEXT UNIQUE NOT NULL, title TEXT NOT NULL, artwork TEXT,
                 status TEXT NOT NULL DEFAULT 'ready', notified INTEGER NOT NULL DEFAULT 0,
+                delivery_status TEXT NOT NULL DEFAULT 'pending', message_id INTEGER,
                 created REAL NOT NULL, PRIMARY KEY(source, kind, request_id));
         """)
+        columns = {row[1] for row in self.db.execute("PRAGMA table_info(notices)")}
+        with self.db:
+            # Python does not implicitly begin a transaction for ALTER TABLE.
+            # Keep schema additions and conservative legacy delivery classification atomic.
+            self.db.execute("BEGIN IMMEDIATE")
+            if "delivery_status" not in columns:
+                self.db.execute("ALTER TABLE notices ADD COLUMN delivery_status TEXT NOT NULL DEFAULT 'pending'")
+                # The old schema cannot distinguish an unsent notice from a lost acknowledgement.
+                # Preserve confirmed deliveries; require review of unconfirmed legacy notices.
+                self.db.execute("UPDATE notices SET delivery_status=CASE WHEN notified=1 THEN 'sent' ELSE 'uncertain' END")
+            if "message_id" not in columns:
+                self.db.execute("ALTER TABLE notices ADD COLUMN message_id INTEGER")
 
     def close(self):
         self.db.close()
@@ -32,6 +45,7 @@ class State:
         """At startup, a leftover claim means a crash mid-decision: never retry it."""
         with self.db:
             self.db.execute("UPDATE notices SET status='uncertain' WHERE status='claimed'")
+            self.db.execute("UPDATE notices SET delivery_status='uncertain' WHERE delivery_status='sending'")
 
     def offset(self):
         row = self.db.execute("SELECT value FROM meta WHERE key='offset'").fetchone()
@@ -55,7 +69,8 @@ class State:
                 self.db.execute(
                     "INSERT INTO notices (source,kind,request_id,token,title,artwork,created) VALUES (?,?,?,?,?,?,?) "
                     "ON CONFLICT(source,kind,request_id) DO UPDATE SET token=excluded.token, title=excluded.title, "
-                    "artwork=excluded.artwork, created=excluded.created, status='ready', notified=0 "
+                    "artwork=excluded.artwork, created=excluded.created, status='ready', notified=0, "
+                    "delivery_status='pending', message_id=NULL "
                     "WHERE notices.status='stale'",
                     (source, kind, item.id, secrets.token_urlsafe(24), item.title, item.artwork, self.now()))
             if kind == "request":
@@ -66,12 +81,49 @@ class State:
 
     def unsent(self, source, kind):
         return self.db.execute("SELECT token,title,artwork FROM notices WHERE source=? AND kind=? "
-                               "AND notified=0 AND status='ready' ORDER BY created,rowid",
+                               "AND notified=0 AND status='ready' AND delivery_status='pending' ORDER BY created,rowid",
                                (source, kind)).fetchall()
 
-    def sent(self, token):
+    def sent(self, token, message_id=None):
         with self.db:
-            self.db.execute("UPDATE notices SET notified=1 WHERE token=?", (token,))
+            self.db.execute("UPDATE notices SET notified=1, delivery_status='sent', "
+                            "message_id=COALESCE(?,message_id) WHERE token=?", (message_id, token))
+
+    def claim_delivery(self, token):
+        """Commit before any send. A crash after this point requires review, even before I/O."""
+        with self.db:
+            return self.db.execute("UPDATE notices SET delivery_status='sending' WHERE token=? "
+                                   "AND status='ready' AND delivery_status='pending' AND notified=0",
+                                   (token,)).rowcount == 1
+
+    def delivery_failed(self, token, status):
+        if status not in ("pending", "uncertain", "blocked"):
+            raise ValueError("invalid delivery status")
+        with self.db:
+            self.db.execute("UPDATE notices SET delivery_status=? WHERE token=? AND delivery_status='sending'",
+                            (status, token))
+
+    def photo_refused(self, token):
+        """Checkpoint a definitive photo rejection before claiming a separate text attempt."""
+        with self.db:
+            return self.db.execute("UPDATE notices SET artwork=NULL, delivery_status='pending' "
+                                   "WHERE token=? AND delivery_status='sending'", (token,)).rowcount == 1
+
+    def delivery_report(self):
+        # No titles, tokens, credentials or URLs in the local recovery listing.
+        return self.db.execute("SELECT source,kind,request_id,status,delivery_status,message_id FROM notices "
+                               "WHERE delivery_status IN ('uncertain','blocked') ORDER BY source,kind,request_id").fetchall()
+
+    def resolve_delivery(self, source, kind, ident, retry=False):
+        """Never reset a decision claim. Retry retains the original mutually exclusive token."""
+        with self.db:
+            row = self.db.execute("SELECT token,status,delivery_status FROM notices "
+                                  "WHERE source=? AND kind=? AND request_id=?", (source, kind, ident)).fetchone()
+            if not row or row[2] not in ("uncertain", "blocked") or (retry and row[1] != "ready"):
+                return False
+            self.db.execute("UPDATE notices SET delivery_status=?, notified=? WHERE token=?",
+                            ("pending" if retry else "sent", 0 if retry else 1, row[0]))
+            return True
 
     def lookup(self, token):
         return self.db.execute("SELECT source,kind,request_id,status FROM notices WHERE token=?",

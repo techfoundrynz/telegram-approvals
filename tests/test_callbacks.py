@@ -129,10 +129,14 @@ class Callbacks(unittest.TestCase):
         self.assertEqual(order, ["ack", "decide"])
         self.assertIn(180, self.w.seerr_http.opener.timeouts)
 
-    def test_outcome_falls_back_to_a_new_message(self):
+    def test_failed_outcome_can_be_refreshed_without_a_new_send_or_decision(self):
         self.w.telegram.fail["editMessageText"] = 400
         self.w.tap()
-        self.assertIn("Outcome: Approved", self.w.telegram.sent[-1]["text"])
+        self.assertEqual(len(self.w.telegram.sent), 1)
+        self.w.telegram.fail.clear()
+        self.w.tap()
+        self.assertIn("Outcome: Already approved", self.w.telegram.edits[-1]["text"])
+        self.assertEqual(len(self.w.decisions()), 1)
 
 
 class Restart(unittest.TestCase):

@@ -118,6 +118,8 @@ def main():
         lock = InstanceLock(cfg["path"])
         state = State(cfg["path"])
         state.recover()
+        if state.delivery_report():
+            logging.warning("delivery_review_required")
         services = {
             "seerr": Seerr(HTTP(cfg["seerr_url"], cfg["headers"]), *cfg["seerr_auth"]),
             "spokarr": Spokarr(HTTP(cfg["spokarr_url"]), *cfg["spokarr_auth"])}

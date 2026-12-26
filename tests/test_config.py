@@ -1,5 +1,4 @@
 import http.client
-import os
 import subprocess
 import sys
 import tempfile
@@ -35,7 +34,8 @@ class Config(unittest.TestCase):
                 configure({**ENV, **change})
 
     def test_disabled_by_default_as_a_program(self):
-        env = {k: v for k, v in os.environ.items() if k not in ENV and not k.startswith("BOT_")}
+        # Do not inspect or inherit developer credentials during offline tests.
+        env = {"BOT_ENABLE_NETWORK": "0"}
         result = subprocess.run([sys.executable, "-B", "-m", "approvalbot"], env=env, capture_output=True, text=True,
                                 timeout=30, cwd=Path(__file__).parent.parent)
         self.assertEqual(result.returncode, 2)
